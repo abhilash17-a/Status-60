@@ -17,6 +17,7 @@ from backend.analytics import (
     apply_fx_conversion,
     compute_comparison,
     compute_heatmaps,
+    compute_multi_comparison,
     compute_summary,
     compute_top_vendors,
     compute_trend,
@@ -79,7 +80,12 @@ app = FastAPI(
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=[
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -164,9 +170,9 @@ def _format_filters_summary(
 ) -> str:
     parts = []
     if aging_buckets:
-        parts.append(f"Bucket: {', '.join(aging_buckets)}")
+        parts.append(f"Ageing Bucket: {', '.join(aging_buckets)}")
     if cost_centers:
-        parts.append(f"Cost Center: {', '.join(cost_centers)}")
+        parts.append(f"SBG: {', '.join(cost_centers)}")
     if categories:
         parts.append(f"Category: {', '.join(categories)}")
     if types:
@@ -197,12 +203,14 @@ class SendOutlookSinglePayload(BaseModel):
     body_override: Optional[str] = None
     fx_rate: Optional[float] = None
     send_directly: bool = True
+    include_manager_cc: bool = True
 
 
 class SendOutlookBatchPayload(BaseModel):
     eid_hids: List[str]
     fx_rate: Optional[float] = None
     send_directly: bool = True
+    include_manager_cc: bool = True
 
 
 class ExportPayload(BaseModel):
@@ -299,6 +307,7 @@ async def inspect_excel_sheets(
 ):
     """Inspect worksheets and auto-detected header row inside an Excel workbook."""
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
+        await file.close()
         raise HTTPException(status_code=400, detail="Please select a valid .xlsx or .xlsm Excel workbook.")
 
     with tempfile.NamedTemporaryFile(delete=False, suffix=Path(file.filename).suffix) as tmp:
@@ -337,6 +346,7 @@ async def upload_invoice_file(
     """Stream-upload a weekly invoice Excel workbook (supports 100MB+ files)."""
     clean_label = label.strip()
     if not clean_label:
+        await file.close()
         raise HTTPException(status_code=400, detail="Please provide a display label for this file.")
 
     if not file.filename or not file.filename.lower().endswith((".xlsx", ".xlsm")):
@@ -489,8 +499,30 @@ def list_email_contacts():
 
 @app.delete("/api/email-mapping")
 def delete_email_mapping():
+    removed_filename = get_setting("email_mapping_filename", "")
+    removed_count = get_email_contact_count()
     clear_email_contacts()
-    return {"contact_count": 0}
+    for leftover in UPLOADS_DIR.glob("email_mapping_*"):
+        try:
+            if leftover.is_file():
+                leftover.unlink(missing_ok=True)
+        except OSError:
+            pass
+    if removed_filename:
+        message = f"Deleted email mapping sheet '{removed_filename}' ({removed_count} contact(s) cleared)."
+    elif removed_count:
+        message = f"Cleared {removed_count} email mapping contact(s)."
+    else:
+        message = "No email mapping data to clear."
+    return {
+        "contact_count": 0,
+        "filename": "",
+        "sheet_name": "",
+        "updated_at": "",
+        "removed_count": removed_count,
+        "removed_filename": removed_filename,
+        "message": message,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -592,19 +624,52 @@ def analytics_compare(
     return result
 
 
+@app.get("/api/analytics/compare-multi")
+def analytics_compare_multi(
+    file_ids: List[str] = Query(...),
+    fx_rate: Optional[float] = Query(default=None),
+):
+    unique_ids: List[str] = []
+    for raw in file_ids:
+        for part in str(raw or "").split(","):
+            clean = part.strip()
+            if clean and clean not in unique_ids:
+                unique_ids.append(clean)
+    if len(unique_ids) < 2:
+        raise HTTPException(status_code=400, detail="Please select at least 2 files to compare.")
+    eff_fx = fx_rate if (fx_rate and fx_rate > 0) else get_fx_rate()
+    pairs = []
+    for fid in unique_ids:
+        rec = _resolve_file(fid)
+        df = apply_fx_conversion(load_cached_df(rec["parquet_path"]), eff_fx)
+        pairs.append((rec, df))
+    result = compute_multi_comparison(pairs)
+    result["fx_rate"] = eff_fx
+    return result
+
+
 @app.get("/api/analytics/trend")
 def analytics_trend(fx_rate: Optional[float] = Query(default=None)):
     eff_fx = fx_rate if (fx_rate and fx_rate > 0) else get_fx_rate()
     files = list_files()
     pairs = []
+    skipped_files: List[Dict[str, str]] = []
     for meta in files:
         try:
             df = apply_fx_conversion(load_cached_df(meta["parquet_path"]), eff_fx)
             pairs.append((meta, df))
-        except Exception:
-            continue
+        except Exception as exc:
+            skipped_files.append(
+                {
+                    "id": meta.get("id", ""),
+                    "label": meta.get("label", meta.get("original_filename", "Unknown")),
+                    "error": str(exc),
+                }
+            )
     result = compute_trend(pairs)
     result["fx_rate"] = eff_fx
+    result["total_queued"] = len(files)
+    result["skipped_files"] = skipped_files
     return result
 
 
@@ -613,12 +678,17 @@ def analytics_trend(fx_rate: Optional[float] = Query(default=None)):
 # ---------------------------------------------------------------------------
 
 @app.get("/api/email-bot/preview")
-def email_bot_preview(fx_rate: Optional[float] = Query(default=None)):
+def email_bot_preview(
+    fx_rate: Optional[float] = Query(default=None),
+    include_cc: bool = Query(default=True),
+):
     recent = get_recent_file()
     if not recent:
         return {
             "recent_file": None,
             "message": "No file is marked as Recent (Latest Data). Mark one in File Queue to trigger emails.",
+            "include_manager_cc": bool(include_cc),
+            "manager_cc_count": 0,
             "total_groups": 0,
             "ready_groups": 0,
             "missing_count": 0,
@@ -632,7 +702,37 @@ def email_bot_preview(fx_rate: Optional[float] = Query(default=None)):
     contacts_map = get_email_contacts_map()
     subject_tpl = get_setting("email_subject", "")
     body_tpl = get_setting("email_body", "")
-    return build_email_groups(recent, contacts_map, eff_fx, subject_tpl, body_tpl)
+    try:
+        return build_email_groups(
+            recent,
+            contacts_map,
+            eff_fx,
+            subject_tpl,
+            body_tpl,
+            include_manager_cc=include_cc,
+        )
+    except FileNotFoundError as exc:
+        return JSONResponse(
+            status_code=404,
+            content={
+                "recent_file": {
+                    "id": recent["id"],
+                    "label": recent["label"],
+                    "original_filename": recent["original_filename"],
+                    "row_count": recent["row_count"],
+                },
+                "message": f"Cached dataset for '{recent['label']}' is missing on disk. Please re-upload the file. ({exc})",
+                "include_manager_cc": bool(include_cc),
+                "manager_cc_count": 0,
+                "total_groups": 0,
+                "ready_groups": 0,
+                "missing_count": 0,
+                "missing_eids": [],
+                "outlook": check_outlook_availability(),
+                "columns": [],
+                "groups": [],
+            },
+        )
 
 
 @app.put("/api/email-bot/template")
@@ -653,9 +753,16 @@ def send_outlook_single(payload: SendOutlookSinglePayload):
     contacts_map = get_email_contacts_map()
     subject_tpl = get_setting("email_subject", "")
     body_tpl = get_setting("email_body", "")
-    preview = build_email_groups(recent, contacts_map, eff_fx, subject_tpl, body_tpl)
+    preview = build_email_groups(
+        recent,
+        contacts_map,
+        eff_fx,
+        subject_tpl,
+        body_tpl,
+        include_manager_cc=payload.include_manager_cc,
+    )
 
-    target = next((g for g in preview["groups"] if g["eid_hid"] == payload.eid_hid.upper()), None)
+    target = next((g for g in preview["groups"] if g["eid_hid"] == payload.eid_hid.strip().upper()), None)
     if not target:
         raise HTTPException(status_code=404, detail=f"Requestor {payload.eid_hid} not found in Recent file.")
     if target["is_missing_email"]:
@@ -666,34 +773,53 @@ def send_outlook_single(payload: SendOutlookSinglePayload):
 
     subject = payload.subject_override or target["subject"]
     body_html = payload.body_override or target["body_html"]
+    effective_cc = target["cc_email"] if payload.include_manager_cc else ""
     action_name = "send_email" if payload.send_directly else "display_draft"
 
     try:
         res = send_email_via_classic_outlook(
             to_email=target["to_email"],
-            cc_email=target["cc_email"],
+            cc_email=effective_cc,
             subject=subject,
             body_html=body_html,
             send_directly=payload.send_directly,
+            include_manager_cc=payload.include_manager_cc,
         )
+        sent_at = utc_now_iso()
         log_email_action(
             recent["id"],
             target["eid_hid"],
             target["to_email"],
-            target["cc_email"],
+            effective_cc,
             subject,
             target["invoice_count"],
             action_name,
             "success",
             res["message"],
         )
-        return res
+        return {
+            **res,
+            "include_manager_cc": bool(payload.include_manager_cc),
+            "sent_report": [
+                {
+                    "eid_hid": target["eid_hid"],
+                    "requestor": target["requestor"],
+                    "to_email": target["to_email"],
+                    "cc_email": effective_cc,
+                    "invoice_count": target["invoice_count"],
+                    "total_usd": target["total_usd"],
+                    "status": res["status"],
+                    "message": res["message"],
+                    "sent_at": sent_at,
+                }
+            ],
+        }
     except Exception as exc:
         log_email_action(
             recent["id"],
             target["eid_hid"],
             target["to_email"],
-            target["cc_email"],
+            effective_cc,
             subject,
             target["invoice_count"],
             action_name,
@@ -718,13 +844,14 @@ def send_outlook_batch(payload: SendOutlookBatchPayload):
         eff_fx,
         get_setting("email_subject", ""),
         get_setting("email_body", ""),
+        include_manager_cc=payload.include_manager_cc,
     )
 
     outlook_status = check_outlook_availability()
     if not outlook_status["available"]:
         raise HTTPException(status_code=400, detail=outlook_status["reason"])
 
-    wanted = {e.upper() for e in payload.eid_hids}
+    wanted = {e.strip().upper() for e in payload.eid_hids if e and e.strip()}
     selected_groups = [g for g in preview["groups"] if g["eid_hid"] in wanted]
     if not selected_groups:
         raise HTTPException(status_code=400, detail="No matching requestors selected to send.")
@@ -734,6 +861,7 @@ def send_outlook_batch(payload: SendOutlookBatchPayload):
         batch_result = send_batch_via_classic_outlook(
             selected_groups,
             send_directly=payload.send_directly,
+            include_manager_cc=payload.include_manager_cc,
         )
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -756,7 +884,7 @@ def send_outlook_batch(payload: SendOutlookBatchPayload):
             recent["id"],
             err["eid_hid"],
             g_match.get("to_email", ""),
-            g_match.get("cc_email", ""),
+            g_match.get("cc_email", "") if payload.include_manager_cc else "",
             g_match.get("subject", ""),
             g_match.get("invoice_count", 0),
             action_name,
@@ -767,6 +895,8 @@ def send_outlook_batch(payload: SendOutlookBatchPayload):
     return {
         "sent": batch_result["sent"],
         "errors": batch_result["errors"],
+        "include_manager_cc": bool(payload.include_manager_cc),
+        "sent_report": batch_result.get("sent_report", []),
     }
 
 
@@ -798,30 +928,29 @@ def export_report(payload: ExportPayload):
         df_b = apply_fx_conversion(load_cached_df(rec_b["parquet_path"]), eff_fx)
         comparison = compute_comparison(rec_a, df_a, rec_b, df_b)
 
-    title = f"STATUS 60 | {payload.view_name or 'Invoice Aging & Bottleneck Tracker'}"
+    title = "Status 60 Report"
     filters_text = _format_filters_summary(
         payload.aging_buckets, payload.cost_centers, payload.categories, payload.types
     )
-    safe_label = re.sub(r"[^a-zA-Z0-9_\-]+", "_", rec["label"]).strip("_") or "status60"
 
     if payload.format == "xlsx":
         data = export_excel_bytes(title, rec["label"], eff_fx, summary, filtered_df, comparison)
         return Response(
             content=data,
             media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            headers={"Content-Disposition": f'attachment; filename="STATUS60_{safe_label}.xlsx"'},
+            headers={"Content-Disposition": 'attachment; filename="Status60_Report.xlsx"'},
         )
     if payload.format == "pdf":
         data = export_pdf_bytes(title, rec["label"], eff_fx, filters_text, summary, comparison)
         return Response(
             content=data,
             media_type="application/pdf",
-            headers={"Content-Disposition": f'attachment; filename="STATUS60_{safe_label}.pdf"'},
+            headers={"Content-Disposition": 'attachment; filename="Status60_Report.pdf"'},
         )
     html_content = export_html_snapshot(title, rec["label"], eff_fx, filters_text, summary, comparison)
     return HTMLResponse(
         content=html_content,
-        headers={"Content-Disposition": f'attachment; filename="STATUS60_{safe_label}.html"'},
+        headers={"Content-Disposition": 'attachment; filename="Status60_Report.html"'},
     )
 
 
@@ -839,7 +968,7 @@ def serve_spa(full_path: str):
         raise HTTPException(status_code=404, detail="API endpoint not found.")
     if FRONTEND_DIST_DIR.exists():
         candidate = (FRONTEND_DIST_DIR / full_path).resolve()
-        if full_path and candidate.is_file() and str(candidate).startswith(str(FRONTEND_DIST_DIR.resolve())):
+        if full_path and candidate.is_file() and candidate.is_relative_to(FRONTEND_DIST_DIR.resolve()):
             return FileResponse(str(candidate))
         index_html = FRONTEND_DIST_DIR / "index.html"
         if index_html.exists():

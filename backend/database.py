@@ -8,14 +8,24 @@ from typing import Any, Dict, List, Optional
 from backend.config import DB_PATH, DEFAULT_INR_TO_USD_RATE
 
 
-DEFAULT_EMAIL_SUBJECT = "Action Required: {COUNT} Pending Aged Invoice(s) - {EID}"
-DEFAULT_EMAIL_BODY = (
+_OLD_DEFAULT_EMAIL_SUBJECT = "Action Required: {COUNT} Pending Aged Invoice(s) - {EID}"
+_OLD_DEFAULT_EMAIL_BODY = (
     "Hello {REQUESTOR} ({EID}),\n\n"
     "The following {COUNT} invoice(s) are currently pending action in STATUS 60. "
     "Please review and provide status/resolution at the earliest:\n\n"
     "{TABLE}\n\n"
     "Thank you,\n"
     "Finance Operations"
+)
+
+DEFAULT_EMAIL_SUBJECT = "Action Required: Status 60 - {COUNT} Pending Aged Invoice(s) - {EID}"
+DEFAULT_EMAIL_BODY = (
+    "Hello {REQUESTOR} ({EID}),\n\n"
+    "The following {COUNT} invoice(s) are currently pending action in STATUS 60. "
+    "Please review and provide status/resolution at the earliest:\n\n"
+    "{TABLE}\n\n"
+    "Thanks & Regards,\n"
+    "Vargheese Kumar C."
 )
 
 
@@ -25,9 +35,10 @@ def utc_now_iso() -> str:
 
 @contextmanager
 def get_conn():
-    conn = sqlite3.connect(str(DB_PATH), check_same_thread=False)
+    conn = sqlite3.connect(str(DB_PATH), timeout=15.0, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
+        conn.execute("PRAGMA journal_mode=WAL;")
         yield conn
         conn.commit()
     except Exception:
@@ -103,6 +114,16 @@ def init_db() -> None:
                 "INSERT OR IGNORE INTO settings (key, value, updated_at) VALUES (?, ?, ?)",
                 (key, value, now),
             )
+
+        # Migrate only untouched previous defaults; preserve any custom user templates
+        conn.execute(
+            "UPDATE settings SET value = ?, updated_at = ? WHERE key = 'email_subject' AND value = ?",
+            (DEFAULT_EMAIL_SUBJECT, now, _OLD_DEFAULT_EMAIL_SUBJECT),
+        )
+        conn.execute(
+            "UPDATE settings SET value = ?, updated_at = ? WHERE key = 'email_body' AND value = ?",
+            (DEFAULT_EMAIL_BODY, now, _OLD_DEFAULT_EMAIL_BODY),
+        )
 
 
 def get_setting(key: str, default: str = "") -> str:

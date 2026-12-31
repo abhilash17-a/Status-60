@@ -1,11 +1,11 @@
 @echo off
 setlocal EnableDelayedExpansion
-title STATUS 60 ^| Invoice Aging ^& Bottleneck Tracker
+title Status 60 - Ageing Invoice
 
 cd /d "%~dp0"
 
 echo ============================================================
-echo   STATUS 60 ^| Invoice Aging ^& Bottleneck Tracker
+echo   Status 60 - Ageing Invoice
 echo ============================================================
 echo.
 
@@ -71,13 +71,25 @@ REM Ensure runtime folders exist
 if not exist "uploads" mkdir "uploads"
 if not exist "data\cache" mkdir "data\cache"
 
+REM Check if an older server is already occupying port 8000
+set "OLD_PID="
+for /f "tokens=5" %%p in ('netstat -aon ^| findstr ":8000 " ^| findstr "LISTENING"') do (
+    set "OLD_PID=%%p"
+)
+if defined OLD_PID (
+    echo [INFO] Port 8000 is currently in use by PID !OLD_PID!.
+    echo        Restarting so the latest Status 60 updates load cleanly...
+    taskkill /PID !OLD_PID! /F >nul 2>nul
+    timeout /t 1 /nobreak >nul
+)
+
 echo [4/4] Starting local server on http://127.0.0.1:8000 ...
-echo Keep this window open while using STATUS 60. Press Ctrl+C to stop.
+echo Keep this window open while using Status 60. Press Ctrl+C to stop.
 echo.
 
 REM Open default browser shortly after server starts
 start "" cmd /c "timeout /t 2 /nobreak >nul && start http://127.0.0.1:8000"
 
-%PYTHON_CMD% -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+%PYTHON_CMD% -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 
 endlocal

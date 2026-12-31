@@ -27,7 +27,7 @@ INVOICE_SCHEMA_ALIASES: Dict[str, List[str]] = {
     "ageing_bucket": ["ageing bucket2", "ageing bucket 2", "aging bucket2", "aging bucket 2", "ageing bucket", "aging bucket", "bucket2", "bucket"],
     "supplier_name": ["supplier name", "supplier", "supplier_name"],
     "vendor_name": ["vendor name", "vendor", "vendor_name", "vendor description"],
-    "cost_center_group_2": ["cost center group 2", "cost center group2", "cc group 2", "cost centre group 2", "cost center grp 2"],
+    "cost_center_group_2": ["rev ccg2", "rev ccg 2", "rev_ccg2", "cost center group 2", "cost center group2", "sbg", "cc group 2", "cost centre group 2", "cost center grp 2"],
     "cost_center_group_1": ["cost center group1", "cost center group 1", "cc group 1", "cost centre group 1", "cost center grp 1"],
     "cost_center_name": ["cost center name", "cost centre name", "cost center", "cost centre", "cc name"],
     "category": ["category", "issue category", "cat", "main category"],
@@ -40,10 +40,10 @@ INVOICE_SCHEMA_ALIASES: Dict[str, List[str]] = {
 }
 
 EMAIL_SCHEMA_ALIASES: Dict[str, List[str]] = {
-    "eid_hid": ["eid/hid", "eid hid", "eid_hid", "eid", "hid", "user id", "employee id", "emp id", "requestor id", "requester id"],
+    "eid_hid": ["eid/hid", "eid hid", "eid_hid", "eid", "hid", "emp id", "emp_id", "empid", "employee id", "user id", "requestor id", "requester id"],
     "email_id": ["email id", "email", "email_id", "mail id", "e-mail", "e-mail id", "user email", "requestor email"],
     "manager_id": ["manager id", "manager_id", "mgr id", "manager eid", "reporting manager id", "mgr eid/hid"],
-    "manager_email_id": ["manager email id", "manager email", "manager_email_id", "mgr email", "mgr email id", "manager e-mail", "reporting manager email"],
+    "manager_email_id": ["manager email id", "manager email", "manager_email_id", "sup id", "sup_id", "sup email", "sup email id", "supervisor email", "supervisor email id", "mgr email", "mgr email id", "manager e-mail", "reporting manager email"],
 }
 
 EID_REGEX = re.compile(r"\b([EH]\d{3,10})\b", re.IGNORECASE)
@@ -137,25 +137,25 @@ def get_sheet_names(file_path: Path) -> List[str]:
 
 
 def _peek_rows(file_path: Path, sheet_name: str, max_rows: int = HEADER_SCAN_ROWS) -> List[List[Any]]:
-    if HAS_CALAMINE:
+    """Stream only the first `max_rows` rows without loading entire 100MB+ sheets into RAM."""
+    try:
+        wb = openpyxl.load_workbook(str(file_path), read_only=True, data_only=True)
         try:
+            ws = wb[sheet_name]
+            rows: List[List[Any]] = []
+            for i, row in enumerate(ws.iter_rows(values_only=True)):
+                if i >= max_rows:
+                    break
+                rows.append(list(row))
+            return rows
+        finally:
+            wb.close()
+    except Exception:
+        if HAS_CALAMINE:
             wb = CalamineWorkbook.from_path(str(file_path))
             sheet = wb.get_sheet_by_name(sheet_name)
-            rows = sheet.to_python(skip_empty_area=False)
-            return rows[:max_rows]
-        except Exception:
-            pass
-    wb = openpyxl.load_workbook(str(file_path), read_only=True, data_only=True)
-    try:
-        ws = wb[sheet_name]
-        rows: List[List[Any]] = []
-        for i, row in enumerate(ws.iter_rows(values_only=True)):
-            if i >= max_rows:
-                break
-            rows.append(list(row))
-        return rows
-    finally:
-        wb.close()
+            return sheet.to_python(skip_empty_area=False)[:max_rows]
+        raise
 
 
 def detect_best_sheet_and_header(
@@ -290,16 +290,25 @@ def _clean_date_series(s: pd.Series) -> pd.Series:
 
 
 def _clean_num_series(s: pd.Series) -> pd.Series:
-    cleaned = (
+    txt = (
         s.astype(str)
+        .str.replace("\xa0", "", regex=False)
         .str.replace(",", "", regex=False)
         .str.replace("$", "", regex=False)
         .str.replace("₹", "", regex=False)
-        .str.replace("INR", "", case=False, regex=False)
-        .str.replace("USD", "", case=False, regex=False)
+        .str.replace("€", "", regex=False)
+        .str.replace("£", "", regex=False)
+        .str.replace(r"(?i)\b(?:INR|USD|EUR|GBP)\b", "", regex=True)
+        .str.replace(r"(?i)\brs\.?", "", regex=True)
         .str.strip()
     )
-    return pd.to_numeric(cleaned, errors="coerce")
+    # Accounting negatives: "(1234.56)" -> "-1234.56"
+    is_paren_neg = txt.str.match(r"^\(\s*(?:\d+(?:\.\d*)?|\.\d+)\s*\)$")
+    txt = txt.where(~is_paren_neg, "-" + txt.str.strip("() ").str.strip())
+    # Trailing minus: "1234.56-" -> "-1234.56"
+    is_trail_neg = txt.str.match(r"^(?:\d+(?:\.\d*)?|\.\d+)\s*-$")
+    txt = txt.where(~is_trail_neg, "-" + txt.str.rstrip("- ").str.strip())
+    return pd.to_numeric(txt, errors="coerce")
 
 
 def extract_eid_hid(user_id_val: str, requestor_val: str) -> str:
@@ -422,12 +431,22 @@ def normalize_invoice_dataframe(df: pd.DataFrame, col_map: Dict[str, str]) -> pd
         }
     )
 
-    # Filter out spurious trailing subtotal/empty rows that have no PO, no Invoice NO, and zero value
+    # Filter out spurious empty rows and explicit Grand Total / Total subtotal rows
+    # when both PO Number and Invoice No are blank.
+    no_doc_id = (norm["po_number"] == "") & (norm["invoice_no"] == "")
+    subtotal_labels = {"grand total", "total", "subtotal", "sub total"}
+    is_subtotal_row = (
+        norm["vendor_name"].str.strip().str.lower().isin(subtotal_labels)
+        | norm["category"].str.strip().str.lower().isin(subtotal_labels)
+        | norm["ageing_bucket"].str.strip().str.lower().isin(subtotal_labels)
+        | norm["cost_center_group_2"].str.strip().str.lower().isin(subtotal_labels)
+        | norm["requestor"].str.strip().str.lower().isin(subtotal_labels)
+    )
     has_signal = (
         (norm["po_number"] != "")
         | (norm["invoice_no"] != "")
         | (norm["invoice_value_orig"] != 0)
-    )
+    ) & ~(no_doc_id & is_subtotal_row)
     norm = norm.loc[has_signal].reset_index(drop=True)
     return norm
 
@@ -463,36 +482,63 @@ def parse_invoice_excel(
     }
 
 
+def _series_has_emails(s: pd.Series) -> bool:
+    return bool(s.astype(str).str.contains("@", regex=False, na=False).any())
+
+
 def parse_email_mapping_excel(
     file_path: Path,
     preferred_sheet: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Auto-detect header and parse Book3.xlsx email mapping file."""
+    """Auto-detect header and parse email mapping Excel (supports header & positional A/B/C)."""
     detection = detect_best_sheet_and_header(
         file_path, EMAIL_SCHEMA_ALIASES, preferred_sheet=preferred_sheet
     )
-    col_map = detection["column_map"]
+    col_map = dict(detection["column_map"])
+    raw_df = _read_full_sheet(file_path, detection["sheet_name"], detection["header_row"])
+    cols = list(raw_df.columns)
+
+    # Positional fallback for A (Emp ID), B (Email ID), C (Manager Email ID / SUP Id), D (Manager Email ID)
+    if len(cols) >= 3:
+        if "eid_hid" not in col_map:
+            col_map["eid_hid"] = cols[0]
+        if "email_id" not in col_map:
+            col_map["email_id"] = cols[1]
+
+    # If matched manager_id column actually holds email addresses, promote it to manager_email_id
+    if "manager_id" in col_map and "manager_email_id" not in col_map:
+        mgr_col = col_map["manager_id"]
+        if mgr_col in raw_df.columns and _series_has_emails(raw_df[mgr_col]):
+            col_map["manager_email_id"] = mgr_col
+            del col_map["manager_id"]
+
+    # Check Col C (index 2) and Col D (index 3) for email addresses when manager_email_id is unmatched
+    if "manager_email_id" not in col_map:
+        used = {col_map.get("eid_hid"), col_map.get("email_id")}
+        for idx in (2, 3):
+            if idx < len(cols) and cols[idx] not in used and _series_has_emails(raw_df[cols[idx]]):
+                col_map["manager_email_id"] = cols[idx]
+                break
+
     if "eid_hid" not in col_map:
         raise ValueError(
-            "Could not locate an 'EID/HID' column in the uploaded email mapping workbook."
+            "Could not locate an Emp ID / EID column in the uploaded email mapping workbook."
         )
     if "email_id" not in col_map:
         raise ValueError(
-            "Could not locate an 'Email ID' column in the uploaded email mapping workbook."
+            "Could not locate an Email ID column in the uploaded email mapping workbook."
         )
-
-    raw_df = _read_full_sheet(file_path, detection["sheet_name"], detection["header_row"])
 
     eids = _clean_str_series(raw_df[col_map["eid_hid"]])
     emails = _clean_str_series(raw_df[col_map["email_id"]])
     mgr_ids = (
         _clean_str_series(raw_df[col_map["manager_id"]])
-        if "manager_id" in col_map
+        if "manager_id" in col_map and col_map["manager_id"] in raw_df.columns
         else pd.Series([""] * len(raw_df), dtype=str)
     )
     mgr_emails = (
         _clean_str_series(raw_df[col_map["manager_email_id"]])
-        if "manager_email_id" in col_map
+        if "manager_email_id" in col_map and col_map["manager_email_id"] in raw_df.columns
         else pd.Series([""] * len(raw_df), dtype=str)
     )
 
@@ -501,9 +547,12 @@ def parse_email_mapping_excel(
         norm_eid = extract_eid_hid(eid, "")
         if not norm_eid or norm_eid == "UNASSIGNED":
             continue
+        clean_email = email.strip()
+        if not clean_email:
+            continue
         contacts_by_eid[norm_eid] = {
             "eid_hid": norm_eid,
-            "email_id": email.strip(),
+            "email_id": clean_email,
             "manager_id": mgr_id.strip().upper(),
             "manager_email_id": mgr_email.strip(),
         }

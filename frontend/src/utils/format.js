@@ -1,16 +1,16 @@
 export const PALETTE = [
-  '#1E3A5F',
-  '#2563EB',
+  '#0B3D24',
+  '#10A857',
+  '#14532D',
+  '#4B8B6B',
+  '#34D399',
+  '#1F2937',
+  '#64748B',
   '#D97706',
-  '#0F766E',
-  '#7C3AED',
   '#DC2626',
+  '#0F766E',
+  '#65A30D',
   '#475569',
-  '#0284C7',
-  '#EA580C',
-  '#059669',
-  '#9333EA',
-  '#BE123C',
 ];
 
 export function fmtUSD(val, compact = false) {
@@ -39,6 +39,53 @@ export function fmtUSDShort(val) {
   }).format(num);
 }
 
+const THOUSANDS_FMT = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+const INTEGER_FMT = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 0,
+});
+
+export function formatMoneyValue(
+  val,
+  { showDollar = true, unit = 'K', includePlus = false, axis = false } = {}
+) {
+  const raw = Number(val ?? 0);
+  const num = Number.isFinite(raw) ? raw : 0;
+  const symbol = showDollar ? '$' : '';
+  const isK = unit === 'K';
+
+  let absScaled;
+  let roundedZero;
+  let formatted;
+
+  if (isK) {
+    absScaled = Math.abs(num) / 1_000;
+    roundedZero = absScaled < 0.005;
+    formatted = `${THOUSANDS_FMT.format(roundedZero ? 0 : absScaled)}K`;
+  } else {
+    absScaled = Math.abs(num);
+    if (axis) {
+      roundedZero = absScaled < 0.5;
+      formatted = INTEGER_FMT.format(roundedZero ? 0 : absScaled);
+    } else {
+      roundedZero = absScaled < 0.005;
+      formatted = THOUSANDS_FMT.format(roundedZero ? 0 : absScaled);
+    }
+  }
+
+  if (roundedZero) return `${symbol}${formatted}`;
+  if (num < 0) return `-${symbol}${formatted}`;
+  if (includePlus && num > 0) return `+${symbol}${formatted}`;
+  return `${symbol}${formatted}`;
+}
+
+export function fmtUSDK(val, showSymbol = true) {
+  return formatMoneyValue(val, { showDollar: showSymbol, unit: 'K' });
+}
+
 export function fmtNum(val) {
   const num = Number(val || 0);
   return new Intl.NumberFormat('en-US').format(num);
@@ -46,6 +93,11 @@ export function fmtNum(val) {
 
 export function fmtPct(val) {
   const num = Number(val || 0);
+  if (!Number.isFinite(num)) return '0.0%';
+  if (num > 99.9 && num < 100) {
+    const twoDec = num.toFixed(2);
+    return `${twoDec === '100.00' ? '99.99' : twoDec}%`;
+  }
   return `${num.toFixed(1)}%`;
 }
 

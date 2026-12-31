@@ -6,6 +6,8 @@ from typing import Any, Dict, List, Optional, Tuple
 import numpy as np
 import pandas as pd
 
+from backend.config import DEFAULT_INR_TO_USD_RATE
+
 
 _DF_CACHE: Dict[str, Tuple[float, pd.DataFrame]] = {}
 
@@ -31,7 +33,7 @@ def evict_cached_df(parquet_path: str) -> None:
 def apply_fx_conversion(df: pd.DataFrame, fx_rate: float) -> pd.DataFrame:
     """Non-destructively compute `amount_usd` in memory from `invoice_value_orig` and `currency`."""
     out = df.copy()
-    rate = fx_rate if fx_rate and fx_rate > 0 else 94.46
+    rate = fx_rate if fx_rate and fx_rate > 0 else DEFAULT_INR_TO_USD_RATE
     curr = out["currency"].astype(str).str.upper().str.strip()
     orig = pd.to_numeric(out["invoice_value_orig"], errors="coerce").fillna(0.0)
     is_inr = curr == "INR"
@@ -70,10 +72,12 @@ def is_bucket_over_90(bucket: str, ageing_days: Any) -> bool:
     nums = [int(x) for x in re.findall(r"\d+", s)]
     if not nums:
         return False
+    if "<" in s or "below" in s or "under" in s:
+        return False
     if ">" in s or "over" in s or "above" in s or "+" in s:
         return nums[0] >= 90
     if len(nums) >= 2:
-        return nums[0] >= 91 or nums[1] > 90 and nums[0] >= 90
+        return nums[0] >= 91 or (nums[1] > 90 and nums[0] >= 90)
     return nums[0] > 90
 
 
@@ -82,9 +86,68 @@ def is_bucket_120_plus(bucket: str) -> bool:
     nums = [int(x) for x in re.findall(r"\d+", s)]
     if not nums:
         return False
+    if "<" in s or "below" in s or "under" in s:
+        return False
     if ">" in s or "over" in s or "above" in s or "+" in s:
         return nums[0] >= 120
     return nums[0] >= 120 or (len(nums) >= 2 and nums[1] > 120)
+
+
+FIXED_AGING_BUCKETS = [
+    "0 to 30",
+    "31 to 60",
+    "61 to 90",
+    "91-100",
+    "101 to 120",
+    "120+ above",
+]
+
+
+def _match_aging_bucket_mask(df: pd.DataFrame, bucket_label: str) -> pd.Series:
+    """Match a standard aging range using numeric `ageing_days`, with bucket-text fallback."""
+    label = str(bucket_label or "").strip().lower()
+    days = pd.to_numeric(df["ageing_days"], errors="coerce")
+    has_days = days.notna()
+    btxt = df["ageing_bucket"].astype(str).str.strip().str.lower()
+    exact = btxt == label
+
+    if label == "0 to 30":
+        return (
+            (has_days & (days <= 30))
+            | (~has_days & btxt.str.contains(r"(?:^0\s*(?:to|-|–)\s*30\b|<\s*=?\s*30\b|below\s*30|under\s*30|current|not due)", regex=True, na=False))
+            | exact
+        )
+    if label == "31 to 60":
+        return (
+            (has_days & (days >= 31) & (days <= 60))
+            | (~has_days & btxt.str.contains(r"(?:\b31\s*(?:to|-|–)\s*60\b|\b30\s*(?:to|-|–)\s*60\b)", regex=True, na=False))
+            | exact
+        )
+    if label == "61 to 90":
+        return (
+            (has_days & (days >= 61) & (days <= 90))
+            | (~has_days & btxt.str.contains(r"(?:\b61\s*(?:to|-|–)\s*90\b|\b60\s*(?:to|-|–)\s*90\b)", regex=True, na=False))
+            | exact
+        )
+    if label == "91-100":
+        return (
+            (has_days & (days >= 91) & (days <= 100))
+            | (~has_days & btxt.str.contains(r"(?:\b91\s*(?:to|-|–)\s*100\b|\b90\s*(?:to|-|–)\s*100\b)", regex=True, na=False))
+            | exact
+        )
+    if label == "101 to 120":
+        return (
+            (has_days & (days >= 101) & (days <= 120))
+            | (~has_days & btxt.str.contains(r"(?:\b101\s*(?:to|-|–)\s*120\b|\b100\s*(?:to|-|–)\s*120\b)", regex=True, na=False))
+            | exact
+        )
+    if label == "120+ above":
+        return (
+            (has_days & (days > 120))
+            | (~has_days & btxt.str.contains(r"(?:120\s*\+|>\s*=?\s*120|120\s*(?:and\s*)?above|above\s*120|over\s*120|\b121\b)", regex=True, na=False))
+            | exact
+        )
+    return exact
 
 
 def apply_filters(
@@ -96,7 +159,10 @@ def apply_filters(
 ) -> pd.DataFrame:
     mask = pd.Series(True, index=df.index)
     if aging_buckets:
-        mask &= df["ageing_bucket"].isin(aging_buckets)
+        b_mask = pd.Series(False, index=df.index)
+        for b in aging_buckets:
+            b_mask |= _match_aging_bucket_mask(df, b)
+        mask &= b_mask
     if cost_centers:
         mask &= df["cost_center_group_2"].isin(cost_centers)
     if categories:
@@ -107,12 +173,17 @@ def apply_filters(
 
 
 def get_filter_options(df: pd.DataFrame) -> Dict[str, List[str]]:
-    buckets = sorted(df["ageing_bucket"].dropna().unique().tolist(), key=bucket_sort_key)
-    cost_centers = sorted(df["cost_center_group_2"].dropna().unique().tolist())
-    categories = sorted(df["category"].dropna().unique().tolist())
-    types = sorted(df["type_of"].dropna().unique().tolist())
+    cost_centers = sorted(
+        [v for v in df["cost_center_group_2"].dropna().astype(str).str.strip().unique().tolist() if v]
+    )
+    categories = sorted(
+        [v for v in df["category"].dropna().astype(str).str.strip().unique().tolist() if v]
+    )
+    types = sorted(
+        [v for v in df["type_of"].dropna().astype(str).str.strip().unique().tolist() if v]
+    )
     return {
-        "aging_buckets": buckets,
+        "aging_buckets": list(FIXED_AGING_BUCKETS),
         "cost_centers": cost_centers,
         "categories": categories,
         "types": types,
@@ -342,7 +413,16 @@ def compute_heatmaps(df: pd.DataFrame) -> Dict[str, Any]:
 
 def compute_top_vendors(df: pd.DataFrame, limit: int = 25) -> Dict[str, Any]:
     if df.empty:
-        return {"kpis": _compute_kpis(df), "categories": [], "chart_rows": [], "table_rows": []}
+        return {
+            "kpis": _compute_kpis(df),
+            "categories": [],
+            "chart_rows": [],
+            "table_rows": [],
+            "sbg_groups": [],
+            "combined_rows": [],
+            "grand_total_usd": 0.0,
+            "grand_total_count": 0,
+        }
 
     total_val = float(df["amount_usd"].sum())
     vendor_totals = (
@@ -422,11 +502,98 @@ def compute_top_vendors(df: pd.DataFrame, limit: int = 25) -> Dict[str, Any]:
             }
         )
 
+    # SBG -> Vendor -> Category -> Subcategory grouped table structure (Top 25 vendors)
+    sbg_leaf = (
+        top_df.groupby(["cost_center_group_2", "vendor_name", "category", "subcategory"], as_index=False)
+        .agg(amount_usd=("amount_usd", "sum"), count=("amount_usd", "count"))
+        .sort_values(["cost_center_group_2", "vendor_name", "category", "subcategory"], ascending=True)
+    )
+    sbg_map: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    for _, lrow in sbg_leaf.iterrows():
+        sbg_name = str(lrow["cost_center_group_2"])
+        vname = str(lrow["vendor_name"])
+        sbg_map.setdefault(sbg_name, {}).setdefault(vname, []).append(
+            {
+                "category": str(lrow["category"]),
+                "subcategory": str(lrow["subcategory"]),
+                "amount_usd": round(float(lrow["amount_usd"]), 2),
+                "count": int(lrow["count"]),
+            }
+        )
+    sbg_groups: List[Dict[str, Any]] = []
+    for sbg_name in sorted(sbg_map.keys()):
+        vendor_dict = sbg_map[sbg_name]
+        vendors_list: List[Dict[str, Any]] = []
+        sbg_usd = 0.0
+        sbg_cnt = 0
+        for vname in sorted(vendor_dict.keys()):
+            rows_list = vendor_dict[vname]
+            v_usd = sum(r["amount_usd"] for r in rows_list)
+            v_cnt = sum(r["count"] for r in rows_list)
+            sbg_usd += v_usd
+            sbg_cnt += v_cnt
+            vendors_list.append(
+                {
+                    "vendor_name": vname,
+                    "total_usd": round(v_usd, 2),
+                    "total_count": int(v_cnt),
+                    "rows": rows_list,
+                }
+            )
+        sbg_groups.append(
+            {
+                "sbg": sbg_name,
+                "total_usd": round(sbg_usd, 2),
+                "total_count": int(sbg_cnt),
+                "vendors": vendors_list,
+            }
+        )
+    grand_total_usd = round(float(top_df["amount_usd"].sum()), 2)
+    grand_total_count = int(len(top_df))
+
+    # Combined ranked rows: Top 25 vendors strictly in descending vendor total order (NOT separated by SBG)
+    combined_grp = (
+        top_df.groupby(["vendor_name", "cost_center_group_2", "category", "subcategory"], as_index=False)
+        .agg(amount_usd=("amount_usd", "sum"), count=("amount_usd", "count"))
+        .sort_values(["vendor_name", "amount_usd", "category", "subcategory"], ascending=[True, False, True, True])
+    )
+    combined_by_vendor: Dict[str, List[Dict[str, Any]]] = {}
+    for _, crow in combined_grp.iterrows():
+        vname = str(crow["vendor_name"])
+        combined_by_vendor.setdefault(vname, []).append(
+            {
+                "sbg": str(crow["cost_center_group_2"]),
+                "vendor_name": vname,
+                "category": str(crow["category"]),
+                "subcategory": str(crow["subcategory"]),
+                "amount_usd": round(float(crow["amount_usd"]), 2),
+                "count": int(crow["count"]),
+            }
+        )
+    combined_rows: List[Dict[str, Any]] = []
+    for rank, (_, vrow) in enumerate(vendor_totals.iterrows(), start=1):
+        vname = str(vrow["vendor_name"])
+        v_total_usd = round(float(vrow["amount_usd"]), 2)
+        v_total_cnt = int(vrow["count"])
+        for detail in combined_by_vendor.get(vname, []):
+            combined_rows.append(
+                {
+                    "vendor_rank": rank,
+                    "vendor_total_usd": v_total_usd,
+                    "vendor_total_count": v_total_cnt,
+                    **detail,
+                }
+            )
+
     return {
         "kpis": _compute_kpis(df),
         "categories": all_categories,
         "chart_rows": chart_rows,
         "table_rows": table_rows,
+        "sbg_groups": sbg_groups,
+        "combined_rows": combined_rows,
+        "grand_total_usd": grand_total_usd,
+        "grand_total_count": grand_total_count,
     }
 
 
@@ -560,6 +727,124 @@ def compute_comparison(
         "deltas": deltas,
         "bucket_compare": bucket_compare,
         "category_compare": category_compare,
+    }
+
+
+def compute_multi_comparison(
+    files_with_dfs: List[Tuple[Dict[str, Any], pd.DataFrame]],
+) -> Dict[str, Any]:
+    """Compare 2 to 6 files side-by-side with current (last) vs previous deltas."""
+    files_out: List[Dict[str, Any]] = []
+    summaries: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    all_buckets_set = set()
+    all_cats_set = set()
+
+    for meta, df in files_with_dfs:
+        s = compute_summary(df)
+        summaries.append((meta, s))
+        files_out.append(
+            {
+                "id": meta["id"],
+                "label": meta["label"],
+                "uploaded_at": meta.get("uploaded_at", ""),
+                "is_recent": bool(meta.get("is_recent", False)),
+                "kpis": s["kpis"],
+            }
+        )
+        for b in s["aging_buckets"]:
+            all_buckets_set.add(b["bucket"])
+        for c in s["category_exposure"]:
+            all_cats_set.add(c["category"])
+
+    # Current (last selected) vs Previous (second-to-last selected)
+    prev_k = summaries[-2][1]["kpis"] if len(summaries) >= 2 else summaries[-1][1]["kpis"]
+    curr_k = summaries[-1][1]["kpis"]
+    prev_label = summaries[-2][0]["label"] if len(summaries) >= 2 else summaries[-1][0]["label"]
+    curr_label = summaries[-1][0]["label"]
+    prev_id = summaries[-2][0]["id"] if len(summaries) >= 2 else summaries[-1][0]["id"]
+    curr_id = summaries[-1][0]["id"]
+
+    deltas_vs_previous = {
+        "current_label": curr_label,
+        "previous_label": prev_label,
+        "invoice_count": curr_k["total_invoices"] - prev_k["total_invoices"],
+        "invoice_count_pct": round(
+            ((curr_k["total_invoices"] - prev_k["total_invoices"]) / prev_k["total_invoices"] * 100.0)
+            if prev_k["total_invoices"] > 0
+            else 0.0,
+            2,
+        ),
+        "value_usd": round(curr_k["total_value_usd"] - prev_k["total_value_usd"], 2),
+        "value_usd_pct": round(
+            ((curr_k["total_value_usd"] - prev_k["total_value_usd"]) / prev_k["total_value_usd"] * 100.0)
+            if prev_k["total_value_usd"] > 0
+            else 0.0,
+            2,
+        ),
+        "over_90_value_usd": round(curr_k["over_90_value_usd"] - prev_k["over_90_value_usd"], 2),
+        "over_90_pct": round(curr_k["over_90_pct"] - prev_k["over_90_pct"], 2),
+    }
+
+    # Ageing breakup matrix across all selected files
+    sorted_buckets = sorted(list(all_buckets_set), key=bucket_sort_key)
+    bucket_maps = {
+        meta["id"]: {x["bucket"]: {"amount_usd": x["amount_usd"], "count": x["count"]} for x in s["aging_buckets"]}
+        for meta, s in summaries
+    }
+    ageing_breakup = []
+    for b in sorted_buckets:
+        values = {}
+        for meta, _ in summaries:
+            fid = meta["id"]
+            cell = bucket_maps[fid].get(b, {"amount_usd": 0.0, "count": 0})
+            values[fid] = {"amount_usd": round(float(cell["amount_usd"]), 2), "count": int(cell["count"])}
+        curr_cell = values.get(curr_id, {"amount_usd": 0.0, "count": 0})
+        prev_cell = values.get(prev_id, {"amount_usd": 0.0, "count": 0})
+        ageing_breakup.append(
+            {
+                "bucket": b,
+                "values": values,
+                "current_vs_prev_delta": round(curr_cell["amount_usd"] - prev_cell["amount_usd"], 2),
+                "current_vs_prev_count_delta": int(curr_cell["count"] - prev_cell["count"]),
+            }
+        )
+
+    # Category summary matrix across all selected files
+    cat_maps = {
+        meta["id"]: {x["category"]: {"amount_usd": x["amount_usd"], "count": x["count"]} for x in s["category_exposure"]}
+        for meta, s in summaries
+    }
+    category_summary = []
+    for c in sorted(list(all_cats_set)):
+        values = {}
+        max_amt = 0.0
+        for meta, _ in summaries:
+            fid = meta["id"]
+            cell = cat_maps[fid].get(c, {"amount_usd": 0.0, "count": 0})
+            amt = round(float(cell["amount_usd"]), 2)
+            if amt > max_amt:
+                max_amt = amt
+            values[fid] = {"amount_usd": amt, "count": int(cell["count"])}
+        curr_cell = values.get(curr_id, {"amount_usd": 0.0, "count": 0})
+        prev_cell = values.get(prev_id, {"amount_usd": 0.0, "count": 0})
+        category_summary.append(
+            {
+                "category": c,
+                "values": values,
+                "current_vs_prev_delta": round(curr_cell["amount_usd"] - prev_cell["amount_usd"], 2),
+                "current_vs_prev_count_delta": int(curr_cell["count"] - prev_cell["count"]),
+                "_sort_key": max_amt,
+            }
+        )
+    category_summary.sort(key=lambda r: r["_sort_key"], reverse=True)
+    for row in category_summary:
+        row.pop("_sort_key", None)
+
+    return {
+        "files": files_out,
+        "deltas_vs_previous": deltas_vs_previous,
+        "ageing_breakup": ageing_breakup,
+        "category_summary": category_summary,
     }
 
 

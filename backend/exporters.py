@@ -9,10 +9,12 @@ from openpyxl.styles import Alignment, Font, PatternFill
 import pandas as pd
 
 
-NAVY_HEX = "0F172A"
-SLATE_HEX = "1E3A5F"
+PINE_HEX = "0B3D24"
+FOREST_HEX = "14532D"
+EMERALD_HEX = "10A857"
 AMBER_HEX = "D97706"
-LIGHT_BG_HEX = "F1F5F9"
+CRITICAL_HEX = "DC2626"
+LIGHT_BG_HEX = "EBEEEC"
 
 
 def _fmt_currency(val: float) -> str:
@@ -29,20 +31,21 @@ def export_excel_bytes(
 ) -> bytes:
     wb = openpyxl.Workbook()
 
-    navy_fill = PatternFill("solid", fgColor=NAVY_HEX)
-    slate_fill = PatternFill("solid", fgColor=SLATE_HEX)
-    zebra_fill = PatternFill("solid", fgColor="F8FAFC")
+    pine_fill = PatternFill("solid", fgColor=PINE_HEX)
+    forest_fill = PatternFill("solid", fgColor=FOREST_HEX)
+    zebra_fill = PatternFill("solid", fgColor="F5F7F6")
     white_font = Font(color="FFFFFF", bold=True, size=11)
-    title_font = Font(color=NAVY_HEX, bold=True, size=14)
-    bold_font = Font(bold=True, color=NAVY_HEX)
+    title_font = Font(color=PINE_HEX, bold=True, size=14)
+    bold_font = Font(bold=True, color=PINE_HEX)
+    amber_bold_font = Font(bold=True, color=AMBER_HEX)
 
     ws = wb.active
     ws.title = "Executive Summary"
 
-    ws["A1"] = title
+    ws["A1"] = title or "Status 60 Report"
     ws["A1"].font = title_font
-    ws["A2"] = f"Dataset: {file_label} | FX Rate: 1 USD = {fx_rate} INR | Exported: {datetime.now().strftime('%Y-%m-%d %H:%M')}"
-    ws["A2"].font = Font(color="475569", size=10)
+    ws["A2"] = f"INR to USD Rate: {fx_rate} | Exported: {datetime.now().strftime('%Y-%m-%d %H:%M')}"
+    ws["A2"].font = Font(color="4B5A52", size=10)
 
     kpis = summary["kpis"]
     kpi_rows = [
@@ -55,22 +58,24 @@ def export_excel_bytes(
     ws["A4"] = "KPI Metric"
     ws["B4"] = "Value"
     for cell in (ws["A4"], ws["B4"]):
-        cell.fill = navy_fill
+        cell.fill = pine_fill
         cell.font = white_font
         cell.alignment = Alignment(horizontal="left")
 
     for i, (label, val) in enumerate(kpi_rows, start=5):
         ws.cell(row=i, column=1, value=label).font = bold_font
         c = ws.cell(row=i, column=2, value=val)
+        if label.startswith(">90 Days"):
+            c.font = amber_bold_font
         if isinstance(val, float):
             c.number_format = "$#,##0.00"
 
-    # Aging Buckets table
+    # Ageing Buckets table
     row_ptr = 12
-    ws.cell(row=row_ptr, column=1, value="Aging Bucket").fill = slate_fill
-    ws.cell(row=row_ptr, column=2, value="Invoice Count").fill = slate_fill
-    ws.cell(row=row_ptr, column=3, value="Amount (USD)").fill = slate_fill
-    ws.cell(row=row_ptr, column=4, value="% Share").fill = slate_fill
+    ws.cell(row=row_ptr, column=1, value="Ageing Bucket").fill = forest_fill
+    ws.cell(row=row_ptr, column=2, value="Invoice Count").fill = forest_fill
+    ws.cell(row=row_ptr, column=3, value="Amount (USD)").fill = forest_fill
+    ws.cell(row=row_ptr, column=4, value="% Share").fill = forest_fill
     for col in range(1, 5):
         ws.cell(row=row_ptr, column=col).font = white_font
     for item in summary["aging_buckets"]:
@@ -81,12 +86,12 @@ def export_excel_bytes(
         c_amt.number_format = "$#,##0.00"
         ws.cell(row=row_ptr, column=4, value=item["pct"] / 100.0).number_format = "0.00%"
 
-    # Issue Category Exposure
+    # Category Exposure
     row_ptr += 2
-    ws.cell(row=row_ptr, column=1, value="Issue Category").fill = slate_fill
-    ws.cell(row=row_ptr, column=2, value="Invoice Count").fill = slate_fill
-    ws.cell(row=row_ptr, column=3, value="Amount (USD)").fill = slate_fill
-    ws.cell(row=row_ptr, column=4, value="% Share").fill = slate_fill
+    ws.cell(row=row_ptr, column=1, value="Category").fill = forest_fill
+    ws.cell(row=row_ptr, column=2, value="Invoice Count").fill = forest_fill
+    ws.cell(row=row_ptr, column=3, value="Amount (USD)").fill = forest_fill
+    ws.cell(row=row_ptr, column=4, value="% Share").fill = forest_fill
     for col in range(1, 5):
         ws.cell(row=row_ptr, column=col).font = white_font
     for item in summary["category_exposure"]:
@@ -107,7 +112,7 @@ def export_excel_bytes(
         headers = ["Metric", comparison["file_a"]["label"], comparison["file_b"]["label"], "Delta"]
         for c_idx, h in enumerate(headers, start=1):
             cell = ws_cmp.cell(row=3, column=c_idx, value=h)
-            cell.fill = navy_fill
+            cell.fill = pine_fill
             cell.font = white_font
         ka = comparison["file_a"]["kpis"]
         kb = comparison["file_b"]["kpis"]
@@ -135,10 +140,10 @@ def export_excel_bytes(
         ("invoice_value_orig", "Original Value"),
         ("currency", "Currency"),
         ("amount_usd", "Value (USD)"),
-        ("ageing_days", "Ageing Days-2"),
-        ("ageing_bucket", "Ageing Bucket2"),
+        ("ageing_days", "Ageing Days"),
+        ("ageing_bucket", "Ageing Bucket"),
         ("vendor_name", "Vendor / Supplier"),
-        ("cost_center_group_2", "Cost Center Group 2"),
+        ("cost_center_group_2", "SBG"),
         ("category", "Category"),
         ("subcategory", "Subcategory"),
         ("action_owner", "Action Owner"),
@@ -149,7 +154,7 @@ def export_excel_bytes(
     ]
     for c_idx, (_, label) in enumerate(export_cols, start=1):
         cell = ws_data.cell(row=1, column=c_idx, value=label)
-        cell.fill = navy_fill
+        cell.fill = pine_fill
         cell.font = white_font
     slice_df = filtered_df.head(50000)
     for r_idx, (_, r) in enumerate(slice_df.iterrows(), start=2):
@@ -187,19 +192,19 @@ def export_html_snapshot(
     bucket_bars = []
     for b in summary["aging_buckets"]:
         pct_w = max(2, int(round(b["amount_usd"] / max_bucket * 100)))
-        bar_color = "#DC2626" if b["severity"] == "critical" else ("#D97706" if b["severity"] == "warning" else "#1E3A5F")
+        bar_color = f"#{CRITICAL_HEX}" if b["severity"] == "critical" else (f"#{AMBER_HEX}" if b["severity"] == "warning" else f"#{FOREST_HEX}")
         bucket_bars.append(
             f"""
             <tr>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-weight:600;white-space:nowrap;">{html.escape(b['bucket'])}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;width:50%;">
-                <div style="background:#E2E8F0;border-radius:6px;height:14px;overflow:hidden;">
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;font-weight:600;white-space:nowrap;">{html.escape(b['bucket'])}</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;width:50%;">
+                <div style="background:#E7ECE9;border-radius:6px;height:14px;overflow:hidden;">
                   <div style="background:{bar_color};height:14px;width:{pct_w}%;border-radius:6px;"></div>
                 </div>
               </td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;text-align:right;">{b['count']:,}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;text-align:right;font-weight:600;">{_fmt_currency(b['amount_usd'])}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;text-align:right;color:#475569;">{b['pct']:.1f}%</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;text-align:right;">{b['count']:,}</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;text-align:right;font-weight:600;">{_fmt_currency(b['amount_usd'])}</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;text-align:right;color:#4B5A52;">{b['pct']:.1f}%</td>
             </tr>
             """
         )
@@ -210,15 +215,15 @@ def export_html_snapshot(
         cat_bars.append(
             f"""
             <tr>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;font-weight:600;">{html.escape(c['category'])}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;width:45%;">
-                <div style="background:#E2E8F0;border-radius:6px;height:12px;overflow:hidden;">
-                  <div style="background:#1E3A5F;height:12px;width:{pct_w}%;border-radius:6px;"></div>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;font-weight:600;">{html.escape(c['category'])}</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;width:45%;">
+                <div style="background:#E7ECE9;border-radius:6px;height:12px;overflow:hidden;">
+                  <div style="background:#{EMERALD_HEX};height:12px;width:{pct_w}%;border-radius:6px;"></div>
                 </div>
               </td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;text-align:right;">{c['count']:,}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;text-align:right;font-weight:600;">{_fmt_currency(c['amount_usd'])}</td>
-              <td style="padding:8px 10px;border-bottom:1px solid #E2E8F0;text-align:right;color:#475569;">{c['pct']:.1f}%</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;text-align:right;">{c['count']:,}</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;text-align:right;font-weight:600;">{_fmt_currency(c['amount_usd'])}</td>
+              <td style="padding:8px 10px;border-bottom:1px solid #DDE4E0;text-align:right;color:#4B5A52;">{c['pct']:.1f}%</td>
             </tr>
             """
         )
@@ -249,43 +254,46 @@ def export_html_snapshot(
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>{html.escape(title)} — Snapshot</title>
 <style>
-  body {{ font-family: 'Segoe UI', Arial, sans-serif; background:#F1F5F9; color:#0F172A; margin:0; padding:24px; }}
+  body {{ font-family: 'Segoe UI', Arial, sans-serif; background:#{LIGHT_BG_HEX}; color:#14261C; margin:0; padding:24px; }}
   .container {{ max-width:1100px; margin:0 auto; }}
-  .header {{ background:#0F172A; color:#FFFFFF; padding:24px 28px; border-radius:12px; margin-bottom:20px; }}
+  .header {{ background:#{PINE_HEX}; color:#FFFFFF; padding:24px 28px; border-radius:16px; margin-bottom:20px; }}
   .header h1 {{ margin:0 0 6px; font-size:22px; }}
-  .meta {{ color:#CBD5E1; font-size:13px; }}
+  .meta {{ color:#C9D8D0; font-size:13px; }}
   .kpis {{ display:grid; grid-template-columns:repeat(3,1fr); gap:16px; margin-bottom:20px; }}
-  .kpi {{ background:#FFFFFF; border:1px solid #E2E8F0; border-radius:12px; padding:18px 20px; }}
-  .kpi-label {{ font-size:12px; text-transform:uppercase; letter-spacing:0.05em; color:#64748B; font-weight:600; }}
-  .kpi-val {{ font-size:28px; font-weight:700; margin-top:6px; color:#0F172A; }}
-  .kpi-amber {{ border-top:4px solid #D97706; }}
-  .card {{ background:#FFFFFF; border:1px solid #E2E8F0; border-radius:12px; padding:20px 24px; margin-bottom:20px; }}
-  h2 {{ margin:0 0 14px; font-size:16px; color:#1E3A5F; }}
+  .kpi {{ background:#FFFFFF; border:1px solid #DDE4E0; border-radius:16px; padding:18px 20px; }}
+  .kpi-hero {{ background:#{PINE_HEX}; border-color:#{PINE_HEX}; color:#FFFFFF; }}
+  .kpi-hero .kpi-label {{ color:#C9D8D0; }}
+  .kpi-hero .kpi-val {{ color:#FFFFFF; }}
+  .kpi-label {{ font-size:12px; text-transform:uppercase; letter-spacing:0.05em; color:#5A6B62; font-weight:600; }}
+  .kpi-val {{ font-size:28px; font-weight:700; margin-top:6px; color:#{PINE_HEX}; }}
+  .kpi-amber {{ border-top:4px solid #{AMBER_HEX}; }}
+  .card {{ background:#FFFFFF; border:1px solid #DDE4E0; border-radius:16px; padding:20px 24px; margin-bottom:20px; }}
+  h2 {{ margin:0 0 14px; font-size:16px; color:#{FOREST_HEX}; }}
   table {{ width:100%; border-collapse:collapse; font-size:13px; }}
-  th {{ text-align:left; background:#F8FAFC; color:#475569; padding:8px 10px; border-bottom:2px solid #CBD5E1; font-size:12px; text-transform:uppercase; }}
+  th {{ text-align:left; background:#F5F7F6; color:#3D4E45; padding:8px 10px; border-bottom:2px solid #CBD5CE; font-size:12px; text-transform:uppercase; }}
 </style>
 </head>
 <body>
 <div class="container">
   <div class="header">
-    <h1>{html.escape(title)}</h1>
-    <div class="meta">Dataset: {html.escape(file_label)} &nbsp;|&nbsp; FX Rate: 1 USD = {fx_rate} INR &nbsp;|&nbsp; Filters: {html.escape(filters_summary)} &nbsp;|&nbsp; Snapshot: {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
+    <h1>{html.escape(title or "Status 60 Report")}</h1>
+    <div class="meta">INR to USD Rate: {fx_rate} &nbsp;|&nbsp; Filters: {html.escape(filters_summary)} &nbsp;|&nbsp; Exported: {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
   </div>
   <div class="kpis">
     <div class="kpi"><div class="kpi-label">Total Invoices</div><div class="kpi-val">{kpis['total_invoices']:,}</div></div>
-    <div class="kpi"><div class="kpi-label">Total Value (USD)</div><div class="kpi-val">{_fmt_currency(kpis['total_value_usd'])}</div></div>
-    <div class="kpi kpi-amber"><div class="kpi-label">&gt;90 Days Value (USD)</div><div class="kpi-val" style="color:#D97706;">{_fmt_currency(kpis['over_90_value_usd'])}</div><div style="font-size:12px;color:#64748B;margin-top:4px;">{kpis['over_90_pct']:.2f}% of total value ({kpis['over_90_count']:,} invoices)</div></div>
+    <div class="kpi kpi-hero"><div class="kpi-label">Total Value (USD)</div><div class="kpi-val">{_fmt_currency(kpis['total_value_usd'])}</div></div>
+    <div class="kpi kpi-amber"><div class="kpi-label">&gt;90 Days Value (USD)</div><div class="kpi-val" style="color:#{AMBER_HEX};">{_fmt_currency(kpis['over_90_value_usd'])}</div><div style="font-size:12px;color:#5A6B62;margin-top:4px;">{kpis['over_90_pct']:.2f}% of total value ({kpis['over_90_count']:,} invoices)</div></div>
   </div>
   {comparison_html}
   <div class="card">
-    <h2>Aging Bucket Breakdown</h2>
+    <h2>Ageing Bucket Breakdown</h2>
     <table>
-      <thead><tr><th>Bucket</th><th>Distribution</th><th style="text-align:right;">Count</th><th style="text-align:right;">Amount (USD)</th><th style="text-align:right;">% Share</th></tr></thead>
+      <thead><tr><th>Ageing Bucket</th><th>Distribution</th><th style="text-align:right;">Count</th><th style="text-align:right;">Amount (USD)</th><th style="text-align:right;">% Share</th></tr></thead>
       <tbody>{''.join(bucket_bars)}</tbody>
     </table>
   </div>
   <div class="card">
-    <h2>Issue Category Exposure (Top 15)</h2>
+    <h2>Category Exposure (Top 15)</h2>
     <table>
       <thead><tr><th>Category</th><th>Distribution</th><th style="text-align:right;">Count</th><th style="text-align:right;">Amount (USD)</th><th style="text-align:right;">% Share</th></tr></thead>
       <tbody>{''.join(cat_bars)}</tbody>
@@ -320,18 +328,20 @@ def export_pdf_bytes(
         bottomMargin=0.45 * inch,
     )
     styles = getSampleStyleSheet()
-    navy = colors.HexColor(f"#{NAVY_HEX}")
-    slate = colors.HexColor(f"#{SLATE_HEX}")
+    pine = colors.HexColor(f"#{PINE_HEX}")
+    forest = colors.HexColor(f"#{FOREST_HEX}")
     amber = colors.HexColor(f"#{AMBER_HEX}")
+    border_col = colors.HexColor("#CBD5CE")
+    zebra_col = colors.HexColor("#F5F7F6")
 
-    h1 = ParagraphStyle("H1", parent=styles["Title"], textColor=navy, fontSize=18, alignment=0, spaceAfter=4)
-    meta = ParagraphStyle("Meta", parent=styles["Normal"], textColor=colors.HexColor("#475569"), fontSize=9, spaceAfter=14)
-    h2 = ParagraphStyle("H2", parent=styles["Heading2"], textColor=slate, fontSize=12, spaceBefore=10, spaceAfter=6)
+    h1 = ParagraphStyle("H1", parent=styles["Title"], textColor=pine, fontSize=18, alignment=0, spaceAfter=4)
+    meta = ParagraphStyle("Meta", parent=styles["Normal"], textColor=colors.HexColor("#4B5A52"), fontSize=9, spaceAfter=14)
+    h2 = ParagraphStyle("H2", parent=styles["Heading2"], textColor=forest, fontSize=12, spaceBefore=10, spaceAfter=6)
 
     story: List[Any] = [
-        Paragraph(title, h1),
+        Paragraph(html.escape(title or "Status 60 Report"), h1),
         Paragraph(
-            f"Dataset: <b>{html.escape(file_label)}</b> &nbsp;|&nbsp; FX Rate: <b>1 USD = {fx_rate} INR</b> "
+            f"INR to USD Rate: <b>{fx_rate}</b> "
             f"&nbsp;|&nbsp; Filters: {html.escape(filters_summary)} "
             f"&nbsp;|&nbsp; Exported: {datetime.now().strftime('%Y-%m-%d %H:%M')}",
             meta,
@@ -354,17 +364,17 @@ def export_pdf_bytes(
     kpi_table.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), navy),
+                ("BACKGROUND", (0, 0), (-1, 0), pine),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
                 ("FONTSIZE", (0, 0), (-1, 0), 8),
-                ("BACKGROUND", (0, 1), (-1, 1), colors.HexColor("#F8FAFC")),
-                ("TEXTCOLOR", (0, 1), (1, 1), navy),
+                ("BACKGROUND", (0, 1), (-1, 1), zebra_col),
+                ("TEXTCOLOR", (0, 1), (1, 1), pine),
                 ("TEXTCOLOR", (2, 1), (3, 1), amber),
                 ("FONTNAME", (0, 1), (-1, 1), "Helvetica-Bold"),
                 ("FONTSIZE", (0, 1), (-1, 1), 13),
-                ("BOX", (0, 0), (-1, -1), 0.75, colors.HexColor("#CBD5E1")),
-                ("INNERGRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
+                ("BOX", (0, 0), (-1, -1), 0.75, border_col),
+                ("INNERGRID", (0, 0), (-1, -1), 0.5, border_col),
                 ("TOPPADDING", (0, 0), (-1, -1), 8),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
                 ("LEFTPADDING", (0, 0), (-1, -1), 10),
@@ -393,11 +403,11 @@ def export_pdf_bytes(
         ct.setStyle(
             TableStyle(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), slate),
+                    ("BACKGROUND", (0, 0), (-1, 0), forest),
                     ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                     ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
-                    ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                    ("GRID", (0, 0), (-1, -1), 0.5, border_col),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra_col]),
                     ("FONTSIZE", (0, 0), (-1, -1), 9),
                     ("TOPPADDING", (0, 0), (-1, -1), 5),
                     ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
@@ -406,8 +416,8 @@ def export_pdf_bytes(
         )
         story.extend([ct, Spacer(1, 10)])
 
-    story.append(Paragraph("Aging Bucket Summary", h2))
-    b_data = [["Aging Bucket", "Invoice Count", "Amount (USD)", "% Share"]] + [
+    story.append(Paragraph("Ageing Bucket Summary", h2))
+    b_data = [["Ageing Bucket", "Invoice Count", "Amount (USD)", "% Share"]] + [
         [b["bucket"], f"{b['count']:,}", _fmt_currency(b["amount_usd"]), f"{b['pct']:.2f}%"]
         for b in summary["aging_buckets"]
     ]
@@ -415,12 +425,12 @@ def export_pdf_bytes(
     bt.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), slate),
+                ("BACKGROUND", (0, 0), (-1, 0), forest),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
                 ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                ("GRID", (0, 0), (-1, -1), 0.5, border_col),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra_col]),
                 ("FONTSIZE", (0, 0), (-1, -1), 9),
                 ("TOPPADDING", (0, 0), (-1, -1), 5),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
@@ -429,8 +439,8 @@ def export_pdf_bytes(
     )
     story.extend([bt, Spacer(1, 10)])
 
-    story.append(Paragraph("Issue Category Exposure (Top 15)", h2))
-    c_data = [["Issue Category", "Invoice Count", "Amount (USD)", "% Share"]] + [
+    story.append(Paragraph("Category Exposure (Top 15)", h2))
+    c_data = [["Category", "Invoice Count", "Amount (USD)", "% Share"]] + [
         [c["category"], f"{c['count']:,}", _fmt_currency(c["amount_usd"]), f"{c['pct']:.2f}%"]
         for c in summary["category_exposure"][:15]
     ]
@@ -438,12 +448,12 @@ def export_pdf_bytes(
     cat_t.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), navy),
+                ("BACKGROUND", (0, 0), (-1, 0), pine),
                 ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
                 ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
                 ("ALIGN", (1, 0), (-1, -1), "RIGHT"),
-                ("GRID", (0, 0), (-1, -1), 0.5, colors.HexColor("#CBD5E1")),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F8FAFC")]),
+                ("GRID", (0, 0), (-1, -1), 0.5, border_col),
+                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, zebra_col]),
                 ("FONTSIZE", (0, 0), (-1, -1), 9),
                 ("TOPPADDING", (0, 0), (-1, -1), 5),
                 ("BOTTOMPADDING", (0, 0), (-1, -1), 5),

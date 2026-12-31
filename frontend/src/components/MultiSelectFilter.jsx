@@ -35,15 +35,15 @@ export default function MultiSelectFilter({ label, options = [], selected = [], 
       <button
         type="button"
         onClick={() => setOpen((o) => !o)}
-        className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors whitespace-nowrap ${
+        className={`flex items-center gap-2 px-3.5 py-1.5 rounded-full border text-xs font-medium transition-all whitespace-nowrap ${
           hasSelection
-            ? 'bg-[#1E3A5F] text-white border-[#1E3A5F]'
-            : 'bg-white text-slate-700 border-slate-300 hover:border-slate-400'
+            ? 'bg-[#0B3D24] text-white border-[#0B3D24] shadow-sm'
+            : 'bg-white text-[#334155] border-[#DCE3DF] hover:border-[#0B3D24]/40 hover:text-[#0B3D24]'
         }`}
       >
         <span>{label}</span>
         {hasSelection && (
-          <span className="inline-flex items-center justify-center rounded-full bg-amber-500 text-white text-[10px] font-bold px-1.5 min-w-[18px] h-[18px]">
+          <span className="inline-flex items-center justify-center rounded-full bg-[#10A857] text-white text-[10px] font-bold px-1.5 min-w-[18px] h-[18px]">
             {selected.length}
           </span>
         )}
@@ -51,21 +51,21 @@ export default function MultiSelectFilter({ label, options = [], selected = [], 
       </button>
 
       {open && (
-        <div className="absolute left-0 mt-1.5 w-64 bg-white border border-slate-200 rounded-xl shadow-xl z-50 overflow-hidden">
+        <div className="absolute left-0 mt-2 w-64 bg-white border border-[#E2E7E4] rounded-2xl shadow-[0_12px_32px_-8px_rgba(11,61,36,0.16)] z-50 overflow-hidden">
           {options.length > 6 && (
-            <div className="p-2 border-b border-slate-100">
+            <div className="p-2.5 border-b border-[#EDF1EE]">
               <input
                 type="text"
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
                 placeholder={`Filter ${label.toLowerCase()}...`}
-                className="w-full px-2.5 py-1.5 text-xs border border-slate-200 rounded-md focus:outline-none focus:ring-2 focus:ring-[#1E3A5F]/30"
+                className="w-full px-3 py-1.5 text-xs bg-[#F7F9F8] border border-[#DCE3DF] rounded-full text-[#1F2937] placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#10A857]/25 focus:border-[#0B3D24]/40"
               />
             </div>
           )}
-          <div className="max-h-56 overflow-y-auto p-1">
+          <div className="max-h-56 overflow-y-auto p-1.5 space-y-0.5">
             {filtered.length === 0 ? (
-              <div className="px-3 py-4 text-xs text-slate-400 text-center">No options</div>
+              <div className="px-3 py-4 text-xs text-[#94A3B8] text-center">No options</div>
             ) : (
               filtered.map((opt) => {
                 const active = selected.includes(opt);
@@ -74,28 +74,28 @@ export default function MultiSelectFilter({ label, options = [], selected = [], 
                     key={opt}
                     type="button"
                     onClick={() => toggle(opt)}
-                    className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-md text-left text-xs transition-colors ${
+                    className={`w-full flex items-center justify-between gap-2 px-3 py-1.5 rounded-xl text-left text-xs transition-colors ${
                       active
-                        ? 'bg-slate-100 text-[#0F172A] font-semibold'
-                        : 'text-slate-700 hover:bg-slate-50'
+                        ? 'bg-[#EEF5F1] text-[#0B3D24] font-semibold'
+                        : 'text-[#334155] hover:bg-[#F5F8F6]'
                     }`}
                   >
                     <span className="truncate">{opt}</span>
-                    {active && <Check className="w-3.5 h-3.5 text-[#1E3A5F] shrink-0" />}
+                    {active && <Check className="w-3.5 h-3.5 text-[#10A857] shrink-0" />}
                   </button>
                 );
               })
             )}
           </div>
           {hasSelection && (
-            <div className="p-1.5 border-t border-slate-100 bg-slate-50">
+            <div className="p-1.5 border-t border-[#EDF1EE] bg-[#F7F9F8]">
               <button
                 type="button"
                 onClick={() => {
                   onChange([]);
                   setSearch('');
                 }}
-                className="w-full flex items-center justify-center gap-1 py-1 text-[11px] font-medium text-slate-600 hover:text-slate-900"
+                className="w-full flex items-center justify-center gap-1 py-1.5 rounded-xl text-[11px] font-semibold text-[#4B8B6B] hover:text-[#0B3D24] hover:bg-[#EAF1EC] transition-colors"
               >
                 <X className="w-3 h-3" /> Clear {label}
               </button>

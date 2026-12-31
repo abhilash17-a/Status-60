@@ -1,4 +1,5 @@
-"""Classic Desktop Outlook email bot (direct send via win32com.client mail.Send())."""
+"""Desktop Outlook email helper for direct sending with optional manager CC."""
+from datetime import datetime, timezone
 import html
 import math
 import re
@@ -55,27 +56,27 @@ def _safe_substitute(template: str, context: Dict[str, str]) -> str:
 
 def build_html_table(rows: List[Dict[str, str]]) -> str:
     headers_html = "".join(
-        f'<th style="background-color:#0F172A;color:#FFFFFF;padding:8px 10px;'
-        f'border:1px solid #CBD5E1;text-align:left;font-size:12px;white-space:nowrap;">'
+        f'<th style="background-color:#0B3D24;color:#FFFFFF;padding:8px 10px;'
+        f'border:1px solid #CBD5CE;text-align:left;font-size:12px;white-space:nowrap;">'
         f'{html.escape(label)}</th>'
         for _, label in EMAIL_TABLE_COLUMNS
     )
     body_rows = []
     for i, row in enumerate(rows):
-        bg = "#FFFFFF" if i % 2 == 0 else "#F8FAFC"
+        bg = "#FFFFFF" if i % 2 == 0 else "#F5F7F6"
         tds = []
         for key, _ in EMAIL_TABLE_COLUMNS:
             align = "right" if key in ("invoice_value_usd", "ageing_days") else "left"
             tds.append(
-                f'<td style="background-color:{bg};color:#1E293B;padding:6px 10px;'
-                f'border:1px solid #CBD5E1;font-size:12px;text-align:{align};white-space:nowrap;">'
+                f'<td style="background-color:{bg};color:#14261C;padding:6px 10px;'
+                f'border:1px solid #CBD5CE;font-size:12px;text-align:{align};white-space:nowrap;">'
                 f'{html.escape(str(row.get(key, "")))}</td>'
             )
         body_rows.append(f"<tr>{''.join(tds)}</tr>")
 
     return (
         '<table style="border-collapse:collapse;font-family:Segoe UI,Arial,sans-serif;'
-        'width:100%;max-width:1200px;border:1px solid #CBD5E1;">'
+        'width:100%;max-width:1200px;border:1px solid #CBD5CE;">'
         f"<thead><tr>{headers_html}</tr></thead>"
         f"<tbody>{''.join(body_rows)}</tbody>"
         "</table>"
@@ -107,7 +108,11 @@ def _normalize_outlook_addresses(raw: str) -> str:
 
 
 def check_outlook_availability() -> Dict[str, Any]:
-    """Check whether pywin32 and Classic Desktop Outlook COM server are available."""
+    """Check whether Microsoft Desktop Outlook is installed and ready on this computer."""
+    unavailable_msg = (
+        "Desktop Outlook is not available on this computer. "
+        "Please open this app on a Windows computer with Classic Microsoft Outlook installed to send emails directly."
+    )
     try:
         import win32com.client  # noqa: F401
         import pythoncom  # noqa: F401
@@ -115,7 +120,7 @@ def check_outlook_availability() -> Dict[str, Any]:
         return {
             "available": False,
             "new_outlook_detected": False,
-            "reason": "pywin32 is not installed on this Python environment.",
+            "reason": unavailable_msg,
         }
 
     try:
@@ -130,24 +135,20 @@ def check_outlook_availability() -> Dict[str, Any]:
                     return {
                         "available": True,
                         "new_outlook_detected": False,
-                        "reason": "Classic Desktop Outlook COM registration detected.",
+                        "reason": "Desktop Outlook is ready for direct email sending.",
                     }
             except OSError:
                 continue
         return {
             "available": False,
             "new_outlook_detected": True,
-            "reason": (
-                "Classic Desktop Outlook (OUTLOOK.EXE / Outlook.Application COM) is not installed or "
-                "registered on this machine. Note: The 'New Outlook for Windows' app does not support "
-                "Python COM direct sending. Switch to or install Classic Desktop Outlook to send emails directly."
-            ),
+            "reason": unavailable_msg,
         }
-    except Exception as exc:
+    except Exception:
         return {
             "available": False,
             "new_outlook_detected": False,
-            "reason": f"Could not verify Classic Desktop Outlook COM registration: {exc}",
+            "reason": "Desktop Outlook could not be verified on this computer.",
         }
 
 
@@ -157,6 +158,7 @@ def build_email_groups(
     fx_rate: float,
     subject_template: str,
     body_template: str,
+    include_manager_cc: bool = True,
 ) -> Dict[str, Any]:
     """Group Recent file rows strictly by EID/HID and join against email mapping."""
     df = load_cached_df(recent_file["parquet_path"])
@@ -169,7 +171,8 @@ def build_email_groups(
         eid_key = str(eid or "UNASSIGNED").strip().upper()
         contact = contacts_map.get(eid_key)
         to_email = (contact.get("email_id", "") if contact else "").strip()
-        cc_email = (contact.get("manager_email_id", "") if contact else "").strip()
+        manager_email = (contact.get("manager_email_id", "") if contact else "").strip()
+        cc_email = manager_email if include_manager_cc else ""
         manager_id = (contact.get("manager_id", "") if contact else "").strip()
         is_missing = not bool(to_email)
 
@@ -246,7 +249,7 @@ def build_email_groups(
             )
 
         rendered_body_html = (
-            '<div style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#1E293B;line-height:1.5;">'
+            '<div style="font-family:Segoe UI,Arial,sans-serif;font-size:13px;color:#14261C;line-height:1.5;">'
             f"{inner_html}</div>"
         )
 
@@ -255,7 +258,9 @@ def build_email_groups(
             "requestor": requestor_name,
             "to_email": to_email,
             "cc_email": cc_email,
+            "manager_email_id": manager_email,
             "manager_id": manager_id,
+            "include_manager_cc": bool(include_manager_cc),
             "is_missing_email": is_missing,
             "invoice_count": invoice_count,
             "total_usd": round(total_usd, 2),
@@ -278,6 +283,7 @@ def build_email_groups(
     # Sort highest exposure first
     groups.sort(key=lambda g: g["total_usd"], reverse=True)
     missing_eids.sort(key=lambda m: m["total_usd"], reverse=True)
+    manager_cc_count = sum(1 for g in groups if g.get("manager_email_id"))
 
     return {
         "recent_file": {
@@ -287,6 +293,8 @@ def build_email_groups(
             "row_count": recent_file["row_count"],
         },
         "fx_rate": fx_rate,
+        "include_manager_cc": bool(include_manager_cc),
+        "manager_cc_count": manager_cc_count,
         "total_groups": len(groups),
         "ready_groups": len([g for g in groups if not g["is_missing_email"]]),
         "missing_count": len(missing_eids),
@@ -315,7 +323,7 @@ def _create_and_dispatch_mail(
     mail.To = to_clean
     if cc_clean:
         mail.CC = cc_clean
-    mail.Subject = subject
+    mail.Subject = re.sub(r"[\r\n]+", " ", str(subject or "")).strip()
     mail.HTMLBody = body_html
 
     if send_directly:
@@ -327,12 +335,12 @@ def _create_and_dispatch_mail(
         mail.Send()
         return {
             "status": "sent",
-            "message": f"Email sent directly via Classic Outlook to {to_clean}"
+            "message": f"Email sent via Desktop Outlook to {to_clean}"
             + (f" (CC: {cc_clean})" if cc_clean else ""),
         }
 
     mail.Display(False)
-    return {"status": "displayed", "message": "Draft opened in Classic Desktop Outlook."}
+    return {"status": "displayed", "message": "Draft opened in Desktop Outlook."}
 
 
 def send_email_via_classic_outlook(
@@ -341,8 +349,9 @@ def send_email_via_classic_outlook(
     subject: str,
     body_html: str,
     send_directly: bool = True,
+    include_manager_cc: bool = True,
 ) -> Dict[str, Any]:
-    """Send a single email directly via Classic Desktop Outlook COM (`mail.Send()`)."""
+    """Send a single email directly via Desktop Outlook."""
     status = check_outlook_availability()
     if not status["available"]:
         raise RuntimeError(status["reason"])
@@ -350,13 +359,15 @@ def send_email_via_classic_outlook(
     import pythoncom
     import win32com.client
 
+    effective_cc = cc_email if include_manager_cc else ""
+
     pythoncom.CoInitialize()
     try:
         outlook = win32com.client.Dispatch("Outlook.Application")
         return _create_and_dispatch_mail(
             outlook,
             to_email=to_email,
-            cc_email=cc_email,
+            cc_email=effective_cc,
             subject=subject,
             body_html=body_html,
             send_directly=send_directly,
@@ -368,8 +379,9 @@ def send_email_via_classic_outlook(
 def send_batch_via_classic_outlook(
     groups: List[Dict[str, Any]],
     send_directly: bool = True,
+    include_manager_cc: bool = True,
 ) -> Dict[str, Any]:
-    """Send a batch of emails reusing a single Outlook.Application COM instance."""
+    """Send a batch of emails reusing a single Desktop Outlook session."""
     status = check_outlook_availability()
     if not status["available"]:
         raise RuntimeError(status["reason"])
@@ -377,38 +389,89 @@ def send_batch_via_classic_outlook(
     import pythoncom
     import win32com.client
 
-    sent_items: List[Dict[str, str]] = []
+    sent_items: List[Dict[str, Any]] = []
     errors: List[Dict[str, str]] = []
+    sent_report: List[Dict[str, Any]] = []
 
     pythoncom.CoInitialize()
     try:
         outlook = win32com.client.Dispatch("Outlook.Application")
         for g in groups:
             eid = g["eid_hid"]
-            if g.get("is_missing_email") or not _normalize_outlook_addresses(g.get("to_email", "")):
-                errors.append({"eid_hid": eid, "error": "Missing recipient email address"})
+            req_name = g.get("requestor", eid)
+            to_clean = _normalize_outlook_addresses(g.get("to_email", ""))
+            raw_cc = (g.get("manager_email_id") or g.get("cc_email", "")) if include_manager_cc else ""
+            cc_clean = _normalize_outlook_addresses(raw_cc)
+            inv_count = int(g.get("invoice_count", 0))
+            tot_usd = round(float(g.get("total_usd", 0.0)), 2)
+            now_iso = datetime.now(timezone.utc).isoformat()
+
+            if g.get("is_missing_email") or not to_clean:
+                err_msg = "Missing recipient email address"
+                errors.append({"eid_hid": eid, "error": err_msg})
+                sent_report.append(
+                    {
+                        "eid_hid": eid,
+                        "requestor": req_name,
+                        "to_email": to_clean,
+                        "cc_email": cc_clean,
+                        "invoice_count": inv_count,
+                        "total_usd": tot_usd,
+                        "status": "skipped",
+                        "message": err_msg,
+                        "sent_at": now_iso,
+                    }
+                )
                 continue
             try:
                 res = _create_and_dispatch_mail(
                     outlook,
-                    to_email=g["to_email"],
-                    cc_email=g.get("cc_email", ""),
+                    to_email=to_clean,
+                    cc_email=cc_clean,
                     subject=g["subject"],
                     body_html=g["body_html"],
                     send_directly=send_directly,
                 )
-                sent_items.append(
+                item_entry = {
+                    "eid_hid": eid,
+                    "requestor": req_name,
+                    "to_email": to_clean,
+                    "cc_email": cc_clean,
+                    "subject": g["subject"],
+                    "invoice_count": inv_count,
+                    "total_usd": tot_usd,
+                    "message": res["message"],
+                }
+                sent_items.append(item_entry)
+                sent_report.append(
                     {
                         "eid_hid": eid,
-                        "to_email": _normalize_outlook_addresses(g["to_email"]),
-                        "cc_email": _normalize_outlook_addresses(g.get("cc_email", "")),
-                        "subject": g["subject"],
-                        "invoice_count": g["invoice_count"],
+                        "requestor": req_name,
+                        "to_email": to_clean,
+                        "cc_email": cc_clean,
+                        "invoice_count": inv_count,
+                        "total_usd": tot_usd,
+                        "status": res["status"],
                         "message": res["message"],
+                        "sent_at": datetime.now(timezone.utc).isoformat(),
                     }
                 )
             except Exception as exc:
-                errors.append({"eid_hid": eid, "error": str(exc)})
+                err_msg = str(exc)
+                errors.append({"eid_hid": eid, "error": err_msg})
+                sent_report.append(
+                    {
+                        "eid_hid": eid,
+                        "requestor": req_name,
+                        "to_email": to_clean,
+                        "cc_email": cc_clean,
+                        "invoice_count": inv_count,
+                        "total_usd": tot_usd,
+                        "status": "failed",
+                        "message": err_msg,
+                        "sent_at": datetime.now(timezone.utc).isoformat(),
+                    }
+                )
     finally:
         pythoncom.CoUninitialize()
 
@@ -416,6 +479,7 @@ def send_batch_via_classic_outlook(
         "sent": len(sent_items),
         "sent_items": sent_items,
         "errors": errors,
+        "sent_report": sent_report,
     }
 
 
